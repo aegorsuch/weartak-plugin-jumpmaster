@@ -1,5 +1,6 @@
 package com.weartak.plugin.template.service
 
+import android.content.ComponentName
 import android.os.Bundle
 import com.weartak.plugin.appteamplate.BuildConfig
 import com.weartak.plugin.appteamplate.R
@@ -49,8 +50,29 @@ class JumpmasterMenuTest {
     @Test
     fun pluginIdentityMatchesVariantAppLabel() {
         val label = if (BuildConfig.DEBUG) "Jumpmaster Dev" else "Jumpmaster"
-        assertEquals(label, RuntimeEnvironment.getApplication().getString(R.string.app_name))
-        assertEquals(label, binder().pluginInfo.displayName)
+        val packageName = if (BuildConfig.DEBUG) {
+            "com.weartak.plugin.jumpmaster.dev"
+        } else {
+            "com.weartak.plugin.jumpmaster"
+        }
+        val permission = if (BuildConfig.DEBUG) {
+            "com.weartak.wearos.dev.permission.BIND_PLUGIN"
+        } else {
+            "com.weartak.plugin.permission.BIND_PLUGIN"
+        }
+        val app = RuntimeEnvironment.getApplication()
+        val service = app.packageManager.getServiceInfo(
+            ComponentName(app, WearTakPluginTemplateService::class.java), 0,
+        )
+        val pluginInfo = binder().pluginInfo
+        assertEquals(label, app.getString(R.string.app_name))
+        assertEquals(label, pluginInfo.displayName)
+        assertEquals(packageName, app.packageName)
+        assertEquals(packageName, pluginInfo.packageName)
+        assertEquals(packageName, pluginInfo.pluginId)
+        assertEquals(packageName, service.packageName)
+        assertEquals(permission, service.permission)
+        assertTrue(service.exported)
     }
 
     @Test
