@@ -3,8 +3,10 @@ package com.weartak.plugin.template.service
 import android.os.Bundle
 import com.weartak.plugin.sdk.lifecycle.PluginLifecycleEvent
 import com.weartak.plugin.sdk.lifecycle.PluginLifecycleMachine
+import com.weartak.plugin.sdk.model.PluginInitParcel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,12 +25,45 @@ class JumpmasterMenuTest {
         preferences.edit().clear().commit()
     }
 
-    private fun binder(): TemplatePluginBinder {
+    private fun binder(inlineSubtitle: Boolean? = null): TemplatePluginBinder {
         val lifecycle = PluginLifecycleMachine()
         lifecycle.dispatch(PluginLifecycleEvent.BIND_ATTACHED)
         return TemplatePluginBinder(lifecycle, preferences).also {
-            it.initializePluginV2(null, null, null)
+            val init = inlineSubtitle?.let { supported ->
+                PluginInitParcel(
+                    "com.weartak.wearos.dev", 1, TemplatePluginBinder.DECLARED_PLUGIN_ID,
+                    Bundle().apply {
+                        putBoolean("com.weartak.hostedUi.inlineActionSubtitle", supported)
+                    },
+                )
+            }
+            it.initializePluginV2(init, null, null)
             it.startPlugin()
+        }
+    }
+
+    @Test
+    fun selectedAircraftSubtitleUsesInlinePresentationOnlyWhenSupported() {
+        for (supported in listOf(null, false, true)) {
+            val plugin = binder(supported)
+            plugin.invokeMainUiAction("open.settings", Bundle())
+            plugin.invokeMainUiAction("open.aircraft", Bundle())
+            plugin.invokeMainUiAction("aircraft.1", Bundle())
+            plugin.invokeMainUiAction("navigation.back", Bundle())
+            val aircraft = plugin.mainUiSchema.cards.first { it.cardId == "open.aircraft" }
+            assertEquals("C130", aircraft.subtitle)
+            assertEquals(supported == true, aircraft.content.containsKey("inlineSubtitle"))
+            if (supported == true) assertTrue(aircraft.content.getBoolean("inlineSubtitle"))
+            assertFalse(plugin.mainUiSchema.cards.first { it.cardId == "open.wind" }
+                .content.containsKey("inlineSubtitle"))
+            plugin.invokeMainUiAction("navigation.back", Bundle())
+            plugin.invokeMainUiAction("open.jump", Bundle())
+            plugin.invokeMainUiAction("type.HALO", Bundle())
+            plugin.invokeMainUiAction("navigation.back", Bundle())
+            plugin.invokeMainUiAction("navigation.back", Bundle())
+            val jump = plugin.mainUiSchema.cards.first { it.cardId == "open.jump" }
+            assertEquals("HALO", jump.subtitle)
+            assertEquals(supported == true, jump.content.containsKey("inlineSubtitle"))
         }
     }
 
@@ -53,6 +88,8 @@ class JumpmasterMenuTest {
             plugin.invokeMainUiAction("navigation.back", Bundle())
             assertEquals(listOf("HAHO", "HALO", "STATIC", "Back"), plugin.mainUiSchema.cards.map { it.title })
         }
+        plugin.invokeMainUiAction("navigation.back", Bundle())
+        assertEquals("STATIC", plugin.mainUiSchema.cards.first().subtitle)
     }
 
     @Test
@@ -84,28 +121,27 @@ class JumpmasterMenuTest {
             listOf("Aircraft", "C127", "C130", "C147", "C17", "CASA 212 or 220", "Dash 8", "Back"),
             plugin.mainUiSchema.cards.map { it.title },
         )
+        assertEquals("", plugin.mainUiSchema.cards.first().subtitle)
         plugin.invokeMainUiAction("aircraft.1", Bundle())
         assertEquals("C130", plugin.mainUiSchema.cards.first().title)
-        assertEquals(
-            "Unverified names only. No profile data.",
-            plugin.mainUiSchema.cards.first().subtitle,
-        )
+        assertEquals("", plugin.mainUiSchema.cards.first().subtitle)
         plugin.invokeMainUiAction("navigation.back", Bundle())
+        assertEquals("C130", plugin.mainUiSchema.cards.first().subtitle)
         plugin.invokeMainUiAction("open.wind", Bundle())
         assertEquals(
-            listOf("Wind source", "NOAA observations", "Open-Meteo forecast", "Back"),
+            listOf(
+                "Wind source", "NOAA observations (not connected)",
+                "Open-Meteo forecast (not connected)", "Back",
+            ),
             plugin.mainUiSchema.cards.map { it.title },
         )
         plugin.invokeMainUiAction("wind.1", Bundle())
         assertEquals("Open-Meteo forecast", plugin.mainUiSchema.cards.first().title)
-        assertEquals(
-            "No wind data or provider connection available.",
-            plugin.mainUiSchema.cards.first().subtitle,
-        )
+        assertEquals("", plugin.mainUiSchema.cards.first().subtitle)
         val restored = binder()
         restored.invokeMainUiAction("open.settings", Bundle())
         assertEquals(
-            "Open-Meteo forecast",
+            "Open-Meteo forecast (not connected)",
             restored.mainUiSchema.cards.first { it.cardId == "open.wind" }.subtitle,
         )
         restored.invokeMainUiAction("open.aircraft", Bundle())
@@ -125,7 +161,7 @@ class JumpmasterMenuTest {
         plugin.invokeMainUiAction("wind.0", Bundle())
         plugin.invokeMainUiAction("navigation.back", Bundle())
         assertEquals(
-            "NOAA observations",
+            "NOAA observations (not connected)",
             plugin.mainUiSchema.cards.first { it.cardId == "open.wind" }.subtitle,
         )
     }

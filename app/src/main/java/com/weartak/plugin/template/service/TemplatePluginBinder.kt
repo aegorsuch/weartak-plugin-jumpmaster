@@ -44,6 +44,7 @@ class TemplatePluginBinder(
     private val selectionLock = Any()
     private var screen = Screen.ROOT
     private var selectedJumpType: String? = null
+    private var inlineActionSubtitle = false
     private var selectedAircraft: String? =
         preferences.getString(PREF_AIRCRAFT, null)?.takeIf { it in AIRCRAFT }
     private var selectedWindSource: String? =
@@ -117,6 +118,9 @@ class TemplatePluginBinder(
             }
             control = pluginControl
             controlV2 = pluginControlV2
+            synchronized(selectionLock) {
+                inlineActionSubtitle = init?.hostExtras?.getBoolean(HOST_INLINE_SUBTITLE) == true
+            }
             TemplatePluginRuntime.attachHost(init, pluginControl, pluginControlV2, hostCallback)
             logTransition(lifecycle.dispatch(PluginLifecycleEvent.INITIALIZED))
             TemplatePluginRuntime.updateLifecycle(lifecycle.snapshot())
@@ -158,6 +162,7 @@ class TemplatePluginBinder(
             synchronized(selectionLock) {
                 screen = Screen.ROOT
                 selectedJumpType = null
+                inlineActionSubtitle = false
             }
             TemplatePluginRuntime.detachHost()
             TemplatePluginRuntime.updateLifecycle(lifecycle.snapshot())
@@ -217,7 +222,7 @@ class TemplatePluginBinder(
         val cards = synchronized(selectionLock) {
             when (screen) {
                 Screen.ROOT -> listOf(
-                    actionCard("open.jump", "Jump"),
+                    actionCard("open.jump", "Jump", subtitle = selectedJumpType),
                     actionCard("open.settings", "Settings"),
                 )
                 Screen.JUMP_TYPES -> JUMP_TYPES.map { actionCard("type.$it", it) } + backCard()
@@ -227,25 +232,19 @@ class TemplatePluginBinder(
                     actionCard("jump.menu.$index", label, enabled = false)
                 } + backCard()
                 Screen.SETTINGS -> listOf(
-                    actionCard("open.aircraft", "Aircraft"),
-                    actionCard("open.wind", "Wind source", subtitle = selectedWindSource),
+                    actionCard("open.aircraft", "Aircraft", subtitle = selectedAircraft),
+                    actionCard("open.wind", "Wind source", subtitle = selectedWindSource?.let { "$it (not connected)" }),
                     backCard(),
                 )
                 Screen.AIRCRAFT -> listOf(
-                    statusCard(
-                        selectedAircraft ?: "Aircraft",
-                        "Unverified names only. No profile data.",
-                    ),
+                    statusCard(selectedAircraft ?: "Aircraft", ""),
                 ) + AIRCRAFT.mapIndexed { index, label ->
                     actionCard("aircraft.$index", label)
                 } + backCard()
                 Screen.WIND -> listOf(
-                    statusCard(
-                        selectedWindSource ?: "Wind source",
-                        "No wind data or provider connection available.",
-                    ),
+                    statusCard(selectedWindSource ?: "Wind source", ""),
                 ) + WIND_SOURCES.mapIndexed { index, label ->
-                    actionCard("wind.$index", label)
+                    actionCard("wind.$index", "$label (not connected)")
                 } + backCard()
             }
         }
@@ -345,6 +344,11 @@ class TemplatePluginBinder(
             putBoolean("enabled", enabled)
             putBoolean("showTitle", false)
             putString("actionArgsJson", "{}")
+            if (inlineActionSubtitle && !subtitle.isNullOrBlank() &&
+                (id == "open.jump" || id == "open.aircraft")
+            ) {
+                putBoolean("inlineSubtitle", true)
+            }
         },
     )
 
@@ -387,6 +391,7 @@ class TemplatePluginBinder(
     companion object {
         private const val TAG = "WearTakTemplatePlugin"
         private const val ACTION_BACK = "navigation.back"
+        private const val HOST_INLINE_SUBTITLE = "com.weartak.hostedUi.inlineActionSubtitle"
         private const val PREF_AIRCRAFT = "aircraft"
         private const val PREF_WIND = "wind_source"
         private val JUMP_TYPES = listOf("HAHO", "HALO", "STATIC")
