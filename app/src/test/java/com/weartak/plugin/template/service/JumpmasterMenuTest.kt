@@ -1,6 +1,8 @@
 package com.weartak.plugin.template.service
 
 import android.os.Bundle
+import com.weartak.plugin.appteamplate.BuildConfig
+import com.weartak.plugin.appteamplate.R
 import com.weartak.plugin.sdk.lifecycle.PluginLifecycleEvent
 import com.weartak.plugin.sdk.lifecycle.PluginLifecycleMachine
 import com.weartak.plugin.sdk.model.PluginInitParcel
@@ -28,7 +30,9 @@ class JumpmasterMenuTest {
     private fun binder(inlineSubtitle: Boolean? = null): TemplatePluginBinder {
         val lifecycle = PluginLifecycleMachine()
         lifecycle.dispatch(PluginLifecycleEvent.BIND_ATTACHED)
-        return TemplatePluginBinder(lifecycle, preferences).also {
+        return TemplatePluginBinder(
+            lifecycle, preferences, RuntimeEnvironment.getApplication().getString(R.string.app_name),
+        ).also {
             val init = inlineSubtitle?.let { supported ->
                 PluginInitParcel(
                     "com.weartak.wearos.dev", 1, TemplatePluginBinder.DECLARED_PLUGIN_ID,
@@ -40,6 +44,13 @@ class JumpmasterMenuTest {
             it.initializePluginV2(init, null, null)
             it.startPlugin()
         }
+    }
+
+    @Test
+    fun pluginIdentityMatchesVariantAppLabel() {
+        val label = if (BuildConfig.DEBUG) "Jumpmaster Dev" else "Jumpmaster"
+        assertEquals(label, RuntimeEnvironment.getApplication().getString(R.string.app_name))
+        assertEquals(label, binder().pluginInfo.displayName)
     }
 
     @Test
