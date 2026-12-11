@@ -38,9 +38,9 @@ import com.weartak.plugin.appteamplate.BuildConfig
 class TemplatePluginBinder(
     private val lifecycle: PluginLifecycleMachine,
     private val preferences: SharedPreferences,
+    private val pluginDisplayName: String,
 ) : IWearTakPlugin.Stub() {
 
-    private val pluginDisplayName = "Jumpmaster"
     private val selectionLock = Any()
     private var screen = Screen.ROOT
     private var selectedJumpType: String? = null

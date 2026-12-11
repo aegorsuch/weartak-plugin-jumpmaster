@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.util.Log
+import com.weartak.plugin.appteamplate.R
 import com.weartak.plugin.sdk.lifecycle.PluginLifecycleEvent
 import com.weartak.plugin.sdk.lifecycle.PluginLifecycleMachine
 import com.weartak.plugin.sdk.lifecycle.PluginLifecycleTransition
@@ -15,7 +16,7 @@ class WearTakPluginTemplateService : Service() {
 
     private val lifecycle = PluginLifecycleMachine()
     private val binder by lazy {
-        TemplatePluginBinder(lifecycle, getSharedPreferences("jumpmaster", MODE_PRIVATE))
+        TemplatePluginBinder(lifecycle, getSharedPreferences("jumpmaster", MODE_PRIVATE), getString(R.string.plugin_name))
     }
 
     override fun onBind(intent: Intent?): IBinder {
