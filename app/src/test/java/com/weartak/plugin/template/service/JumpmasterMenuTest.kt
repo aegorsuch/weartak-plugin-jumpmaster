@@ -2,8 +2,8 @@ package com.weartak.plugin.template.service
 
 import android.content.ComponentName
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
+import android.widget.TextView
 import com.weartak.plugin.appteamplate.BuildConfig
 import com.weartak.plugin.appteamplate.MainActivity
 import com.weartak.plugin.appteamplate.R
@@ -61,13 +61,18 @@ class JumpmasterMenuTest {
             ComponentName(app, WearTakPluginTemplateService::class.java), 0,
         )
         val activity = app.packageManager.getActivityInfo(
-            ComponentName(app, MainActivity::class.java), PackageManager.GET_DISABLED_COMPONENTS,
+            ComponentName(app, MainActivity::class.java), 0,
         )
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage(app.packageName)
+        val launcher = app.packageManager.queryIntentActivities(launcherIntent, 0)
         val controller = Robolectric.buildService(WearTakPluginTemplateService::class.java).create()
         val plugin = IWearTakPlugin.Stub.asInterface(controller.get().onBind(Intent()))
         val pluginInfo = plugin.pluginInfo
         assertEquals(name, app.packageManager.getApplicationLabel(app.applicationInfo).toString())
         assertEquals("WearTAK Plugin $name", activity.loadLabel(app.packageManager).toString())
+        assertTrue(activity.enabled)
+        assertTrue(launcher.any { it.activityInfo.name == MainActivity::class.java.name })
         assertEquals(name, pluginInfo.displayName)
         assertEquals(packageName, app.packageName)
         assertEquals(packageName, pluginInfo.packageName)
@@ -76,6 +81,13 @@ class JumpmasterMenuTest {
         assertEquals(permission, service.permission)
         assertTrue(service.exported)
         controller.destroy()
+    }
+
+    @Test
+    fun launcherShowsPluginGuidance() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val content = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
+        assertEquals(activity.getString(R.string.launcher_message), (content.getChildAt(0) as TextView).text)
     }
 
     @Test
