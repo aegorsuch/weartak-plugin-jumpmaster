@@ -11,8 +11,25 @@ android {
         applicationId = "com.weartak.plugin.jumpmaster"
         minSdk = 30
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0-dev"
+        val baseVersionCode = 1
+        val baseVersionName = "0.1.0-dev"
+        val pipelineIid = System.getenv("CI_PIPELINE_IID")
+        if (pipelineIid == null) {
+            versionCode = baseVersionCode
+            versionName = baseVersionName
+        } else {
+            val iid = pipelineIid.toIntOrNull()
+                ?: throw GradleException("CI_PIPELINE_IID must be a positive integer.")
+            if (iid !in 1..9999) {
+                throw GradleException("CI_PIPELINE_IID must be between 1 and 9999.")
+            }
+            val sha = System.getenv("CI_COMMIT_SHORT_SHA")
+            if (sha == null || !sha.matches(Regex("[0-9a-fA-F]{7,64}"))) {
+                throw GradleException("CI_COMMIT_SHORT_SHA must be a hexadecimal commit identifier.")
+            }
+            versionCode = baseVersionCode * 10000 + iid
+            versionName = "$baseVersionName-p$iid+$sha"
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
