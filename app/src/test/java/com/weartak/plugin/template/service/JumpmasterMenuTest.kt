@@ -1,0 +1,132 @@
+package com.weartak.plugin.template.service
+
+import android.os.Bundle
+import com.weartak.plugin.sdk.lifecycle.PluginLifecycleEvent
+import com.weartak.plugin.sdk.lifecycle.PluginLifecycleMachine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class JumpmasterMenuTest {
+    private val preferences
+        get() = RuntimeEnvironment.getApplication().getSharedPreferences("jumpmaster-test", 0)
+
+    @Before
+    fun clearPreferences() {
+        preferences.edit().clear().commit()
+    }
+
+    private fun binder(): TemplatePluginBinder {
+        val lifecycle = PluginLifecycleMachine()
+        lifecycle.dispatch(PluginLifecycleEvent.BIND_ATTACHED)
+        return TemplatePluginBinder(lifecycle, preferences).also {
+            it.initializePluginV2(null, null, null)
+            it.startPlugin()
+        }
+    }
+
+    @Test
+    fun allJumpTypesOpenTheSameAlphabeticalUnavailableMenu() {
+        val plugin = binder()
+        assertEquals(listOf("Jump", "Settings"), plugin.mainUiSchema.cards.map { it.title })
+        plugin.invokeMainUiAction("open.jump", Bundle())
+        assertEquals(listOf("HAHO", "HALO", "STATIC", "Back"), plugin.mainUiSchema.cards.map { it.title })
+        val expected = listOf(
+            "Auto to DIP", "Constant", "Crs. to HARP", "DIP",
+            "Drop Alt.", "Forward Throw", "Go to HARP", "Wind",
+        )
+        for (type in listOf("HAHO", "HALO", "STATIC")) {
+            plugin.invokeMainUiAction("type.$type", Bundle())
+            val cards = plugin.mainUiSchema.cards
+            assertEquals(type, cards.first().title)
+            assertEquals("", cards.first().subtitle)
+            assertEquals(expected, cards.drop(1).dropLast(1).map { it.title })
+            assertFalse(cards[1].content.getBoolean("enabled"))
+            assertEquals(type, plugin.mainUiState.getString("jumpType"))
+            plugin.invokeMainUiAction("navigation.back", Bundle())
+            assertEquals(listOf("HAHO", "HALO", "STATIC", "Back"), plugin.mainUiSchema.cards.map { it.title })
+        }
+    }
+
+    @Test
+    fun unknownActionsAndArgumentsDoNotSelectAType() {
+        val plugin = binder()
+        plugin.invokeMainUiAction("open.jump", Bundle())
+        plugin.invokeMainUiAction("type.HAHO", Bundle().apply { putString("unexpected", "value") })
+        plugin.invokeMainUiAction("jump.menu.0", Bundle())
+        assertEquals(listOf("HAHO", "HALO", "STATIC", "Back"), plugin.mainUiSchema.cards.map { it.title })
+    }
+
+    @Test
+    fun templateSettingsAndActionsAreNotExposed() {
+        val plugin = binder()
+        assertFalse(plugin.capabilities.hostedSettingsUi)
+        assertEquals(0, plugin.settingsSchema.fields.size)
+        assertFalse(plugin.applySettingsWithResult(Bundle(), 0).success)
+        plugin.invokeMainUiAction("alert.run", Bundle())
+        assertEquals(listOf("Jump", "Settings"), plugin.mainUiSchema.cards.map { it.title })
+    }
+
+    @Test
+    fun settingsPersistUnverifiedAircraftAndWindSelections() {
+        val plugin = binder()
+        plugin.invokeMainUiAction("open.settings", Bundle())
+        assertEquals(listOf("Aircraft", "Wind source", "Back"), plugin.mainUiSchema.cards.map { it.title })
+        plugin.invokeMainUiAction("open.aircraft", Bundle())
+        assertEquals(
+            listOf("Aircraft", "C127", "C130", "C147", "C17", "CASA 212 or 220", "Dash 8", "Back"),
+            plugin.mainUiSchema.cards.map { it.title },
+        )
+        plugin.invokeMainUiAction("aircraft.1", Bundle())
+        assertEquals("C130", plugin.mainUiSchema.cards.first().title)
+        assertEquals(
+            "Unverified names only. No profile data.",
+            plugin.mainUiSchema.cards.first().subtitle,
+        )
+        plugin.invokeMainUiAction("navigation.back", Bundle())
+        plugin.invokeMainUiAction("open.wind", Bundle())
+        assertEquals(
+            listOf("Wind source", "NOAA observations", "Open-Meteo forecast", "Back"),
+            plugin.mainUiSchema.cards.map { it.title },
+        )
+        plugin.invokeMainUiAction("wind.1", Bundle())
+        assertEquals("Open-Meteo forecast", plugin.mainUiSchema.cards.first().title)
+        assertEquals(
+            "No wind data or provider connection available.",
+            plugin.mainUiSchema.cards.first().subtitle,
+        )
+        val restored = binder()
+        restored.invokeMainUiAction("open.settings", Bundle())
+        assertEquals(
+            "Open-Meteo forecast",
+            restored.mainUiSchema.cards.first { it.cardId == "open.wind" }.subtitle,
+        )
+        restored.invokeMainUiAction("open.aircraft", Bundle())
+        assertEquals("C130", restored.mainUiSchema.cards.first().title)
+        restored.invokeMainUiAction("navigation.back", Bundle())
+        restored.invokeMainUiAction("open.wind", Bundle())
+        assertEquals("Open-Meteo forecast", restored.mainUiSchema.cards.first().title)
+    }
+
+    @Test
+    fun windSubtitleTracksSelectionAndIgnoresRemovedManualSource() {
+        preferences.edit().putString("wind_source", "Manual entry").commit()
+        val plugin = binder()
+        plugin.invokeMainUiAction("open.settings", Bundle())
+        assertEquals(null, plugin.mainUiSchema.cards.first { it.cardId == "open.wind" }.subtitle)
+        plugin.invokeMainUiAction("open.wind", Bundle())
+        plugin.invokeMainUiAction("wind.0", Bundle())
+        plugin.invokeMainUiAction("navigation.back", Bundle())
+        assertEquals(
+            "NOAA observations",
+            plugin.mainUiSchema.cards.first { it.cardId == "open.wind" }.subtitle,
+        )
+    }
+}
