@@ -79,3 +79,13 @@ test('manual dispatch looks up configured fixed tag', async () => {
   });
   assert.equal(testFixture.calls.length, 1);
 });
+
+test('manual dispatch reports the required release tag variable', async () => {
+  const testFixture = fixture();
+  testFixture.context.payload = {};
+  await assert.rejects(
+    createReleaseTestIssue({ ...testFixture, tester: 'release-tester' }),
+    /Set repository variable RELEASE_TAG for manual verification/,
+  );
+  assert.equal(testFixture.calls.length, 0);
+});
