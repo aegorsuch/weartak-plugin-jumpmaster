@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,6 +15,22 @@ import urllib.request
 MARKER = "weartak-plugin-release-v1"
 DISPATCH_EVENT = "weartak-plugin-release-published"
 OUTPUT = Path("app/build/outputs/apk/release")
+SDK_SOURCE = "https://github.com/aegorsuch/weartak-plugin-sdk/tree/fc272bd6d55483c5196f008dd6ccbe924ea0aa2f"
+SDK_FETCH_SHA256 = "a70f672c7459ef768715b8c594fbb4ff1a19398a46bc683624326a5190751679"
+NOTICE_FILES = {
+    "GPL-3.0.txt": (
+        Path("LICENSE"),
+        "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        35149,
+    ),
+    "THIRD-PARTY-NOTICES.txt": (
+        Path("ci/THIRD-PARTY-NOTICES.txt"),
+        "e09f3fa457cac515c9872737785ac504a4b25e2b421039c73e74d0b524e292b0",
+        "526459e9f5a7cb4870b333ed865af223c22f6e8c6e20efa0c39ec24865550f4c",
+        19608,
+    ),
+}
 
 
 class PublishError(Exception):
@@ -184,6 +201,62 @@ def artifact(root, application_id):
     return apk, digest, version, code
 
 
+def release_inputs(root):
+    fetch_script = (root / "ci/fetch-sdk.sh").read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(fetch_script).hexdigest() != SDK_FETCH_SHA256:
+        raise PublishError("SDK fetch inputs changed; verify corresponding source before publishing.")
+    for path, source_digest, _, _ in NOTICE_FILES.values():
+        content = (root / path).read_bytes().replace(b"\r\n", b"\n")
+        if hashlib.sha256(content).hexdigest() != source_digest:
+            raise PublishError(f"{path} changed; review and update release notices before publishing.")
+
+    report = (root / "ci-release-dependencies.txt").read_text(encoding="utf-8")
+    notices = (root / NOTICE_FILES["THIRD-PARTY-NOTICES.txt"][0]).read_text(encoding="utf-8")
+    listed = set(re.findall(r"^([\w.-]+:[\w.-]+:[\w.-]+) -", notices, re.MULTILINE))
+    resolved = set()
+    pattern = r"(?:\+---|\\---)\s+([\w.-]+):([\w.-]+):([^\s]+)(?:\s+->\s+([^\s(]+))?"
+    for line in report.splitlines():
+        match = re.search(pattern, line)
+        if match:
+            group, name, version, selected = match.groups()
+            resolved.add(f"{group}:{name}:{selected or version}")
+        elif re.search(r"(?:\+---|\\---)\s+", line):
+            raise PublishError("Unrecognized runtime dependency in Gradle report.")
+    if not resolved:
+        raise PublishError("Runtime dependency report is empty or invalid.")
+    missing = resolved - listed
+    if missing:
+        raise PublishError("Missing runtime dependency notices: " + ", ".join(sorted(missing)))
+
+
+def verify_mirrored_source(api, source_sha):
+    for attempt in range(12):
+        ref = api.request("GET", "git/ref/heads/main", missing_ok=True)
+        head = (ref or {}).get("object", {}).get("sha")
+        if head == source_sha:
+            return
+        if head and re.fullmatch(r"[0-9a-f]{40,64}", head):
+            comparison = api.request("GET", f"compare/{source_sha}...{head}", missing_ok=True)
+            if (
+                comparison
+                and comparison.get("status") in ("identical", "ahead")
+                and comparison.get("merge_base_commit", {}).get("sha") == source_sha
+            ):
+                return
+        if attempt < 11:
+            time.sleep(10)
+    raise PublishError("GitHub main does not contain the pipeline source commit.")
+
+
+def verify_notice_assets(api, release_id, assets):
+    for name, (_, _, digest, size) in NOTICE_FILES.items():
+        matches = [asset for asset in assets if asset.get("name") == name]
+        if len(matches) != 1 or matches[0].get("state") != "uploaded":
+            raise PublishError(f"Required release notice {name} is missing or duplicated.")
+        if api.download_digest(matches[0]["id"]) != (size, digest):
+            raise PublishError(f"Release notice {name} differs from the verified copy.")
+
+
 def release_state(release, project_id, tag):
     matches = re.findall(rf"<!-- {MARKER} (.*?) -->", release.get("body") or "")
     if len(matches) != 1:
@@ -221,8 +294,10 @@ def publish(api, state, apk, digest, version, code, *, asset_prefix):
         repository.get("full_name") != state["repository"]
         or repository.get("archived") is not False
         or repository.get("disabled") is not False
+        or repository.get("default_branch") != "main"
     ):
-        raise PublishError("Destination must be the configured active GitHub repository.")
+        raise PublishError("Destination must be the configured active GitHub repository with main as default.")
+    verify_mirrored_source(api, state["source_sha"])
     tag_ref = urllib.parse.quote(state["tag"], safe="")
     if not api.request("GET", f"git/ref/tags/{tag_ref}", missing_ok=True):
         raise PublishError(
@@ -232,6 +307,8 @@ def publish(api, state, apk, digest, version, code, *, asset_prefix):
     release = api.request(
         "GET", f"releases/tags/{tag_ref}", missing_ok=True
     )
+    if not release:
+        raise PublishError("Rolling release with verified license assets must already exist.")
     if release:
         previous = release_state(release, state["project_id"], state["tag"])
         if previous["pipeline_iid"] > state["pipeline_iid"]:
@@ -244,31 +321,26 @@ def publish(api, state, apk, digest, version, code, *, asset_prefix):
             raise PublishError("Same pipeline has different source/artifact; refusing replacement.")
 
     state = dict(state, sha256=digest)
-    title = f"TAK.gov Forge CI/CD Pipeline Release ({version}-p{state['pipeline_iid']})"
+    title = f"TAK.gov Forge CI/CD Pipeline Release ({version})"
     body = (
-        "Automatically published stable WearTAK plugin build.\n\n"
+        "**Prototype only. Not for operational use.** Jump guidance, aircraft profiles "
+        "and wind providers are not implemented.\n\n"
         f"- APK version: **{version}** (versionCode **{code}**)\n"
         f"- GitLab project: **{state['project_path']}**\n"
         f"- Pipeline: **{state['pipeline_id']}** ({state['pipeline_url']})\n"
-        f"- Source commit: `{state['source_sha']}`\n"
+        f"- Source: https://github.com/{state['repository']}/tree/{state['source_sha']}\n"
         f"- SHA256: `{digest}`\n\n"
+        f"## Corresponding source and notices\n\n"
+        f"- WearTAK plugin SDK source: {SDK_SOURCE}\n"
+        "- `GPL-3.0.txt` and `THIRD-PARTY-NOTICES.txt` contain license and dependency notices.\n"
+        "- Build the SDK source with JDK 17 and Android SDK 34, copy both AARs into "
+        "`app/libs/`, then run `./gradlew :app:assembleRelease`. Production signing "
+        "requires the authorized WearTAK signing key.\n\n"
         f"<!-- {MARKER} {json.dumps(state, sort_keys=True)} -->"
     )
-    if not release:
-        release = api.request(
-            "POST",
-            "releases",
-            {
-                "tag_name": state["tag"],
-                "name": title,
-                "body": body,
-                "draft": True,
-                "prerelease": False,
-                "make_latest": "false",
-            },
-        )
     release_id = release["id"]
     assets = api.assets(release_id)
+    verify_notice_assets(api, release_id, assets)
     matches = [item for item in assets if item.get("name") == asset_name]
     if len(matches) > 1:
         raise PublishError("Duplicate publisher asset names; refusing to modify release.")
@@ -347,6 +419,7 @@ def main():
         state["tag"] = config["tag"]
         state["repository"] = config["repository"]
         apk, digest, version, code = artifact(Path.cwd(), config["application_id"])
+        release_inputs(Path.cwd())
         publish(
             GitHub(config["token"], config["repository"]),
             state,

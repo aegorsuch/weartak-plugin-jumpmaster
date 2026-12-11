@@ -14,6 +14,7 @@ variables:
   GITHUB_RELEASE_TAG: "TAK.gov-Forge-CI-CD-Pipeline-Release"
   GITHUB_RELEASE_APPLICATION_ID: "com.weartak.plugin.jumpmaster"
   GITHUB_RELEASE_ASSET_PREFIX: "Jumpmaster"
+  GITHUB_RELEASE_ENABLED: "true"
 
 cache:
   key: "weartak-plugin-gradle-protected"
@@ -108,6 +109,7 @@ unit_tests:
     - bash ci/fetch-sdk.sh
   script:
     - ./gradlew --no-daemon :app:assembleRelease
+    - ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath --console=plain > ci-release-dependencies.txt
     - |
       set -eu
       APK="$(find app/build/outputs/apk/release -type f -name '*.apk' | head -1)"
@@ -136,6 +138,7 @@ default_branch_release:
       - app/build/outputs/apk/release/*.apk
       - app/build/outputs/apk/release/verified-apk.sha256
       - app/build/outputs/apk/release/output-metadata.json
+      - ci-release-dependencies.txt
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"'
 

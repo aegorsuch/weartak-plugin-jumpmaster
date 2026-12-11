@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from ci.publish_github_release import (
-    PublishError, artifact, configuration, main, release_asset_name, release_state,
+    NOTICE_FILES, PublishError, artifact, configuration, main, release_asset_name,
+    release_inputs, release_state, verify_mirrored_source,
 )
 
 
@@ -105,7 +106,61 @@ class PublisherTests(unittest.TestCase):
     def test_main_does_not_publish_release_when_upload_checksum_differs(self):
         self.run_publication(corrupt=True)
 
-    def run_publication(self, *, existing=False, corrupt=False):
+    def test_main_does_not_upload_when_notice_is_missing(self):
+        self.run_publication(missing_notice=True)
+
+    def test_main_does_not_upload_when_notice_is_modified(self):
+        self.run_publication(corrupt_notice=True)
+
+    def test_source_must_be_contained_in_mirrored_main(self):
+        source = "a" * 40
+        head = "b" * 40
+        api = Mock()
+        api.request.side_effect = lambda method, path, **kwargs: (
+            {"object": {"sha": head}} if path == "git/ref/heads/main" else
+            {"status": "ahead", "merge_base_commit": {"sha": source}}
+        )
+        verify_mirrored_source(api, source)
+        api.request.side_effect = lambda method, path, **kwargs: (
+            {"object": {"sha": head}} if path == "git/ref/heads/main" else
+            {"status": "diverged", "merge_base_commit": {"sha": "c" * 40}}
+        )
+        with patch("ci.publish_github_release.time.sleep"), self.assertRaises(PublishError):
+            verify_mirrored_source(api, source)
+
+    def test_release_inputs_reject_changed_sdk_and_unlisted_dependency(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "ci").mkdir()
+            (root / "ci/fetch-sdk.sh").write_bytes(b"approved sdk")
+            (root / "LICENSE").write_bytes(b"license")
+            (root / "ci/notices.txt").write_bytes(b"org.example:library:1.1 - Apache-2.0\n")
+            (root / "ci-release-dependencies.txt").write_text(
+                r"\--- org.example:library:1.0 -> 1.1" + "\n"
+            )
+            sha = lambda data: hashlib.sha256(data).hexdigest()
+            notices = {
+                "GPL-3.0.txt": (Path("LICENSE"), sha(b"license"), "unused", 7),
+                "THIRD-PARTY-NOTICES.txt": (
+                    Path("ci/notices.txt"), sha(b"org.example:library:1.1 - Apache-2.0\n"),
+                    "unused", 1,
+                ),
+            }
+            with (
+                patch("ci.publish_github_release.SDK_FETCH_SHA256", sha(b"approved sdk")),
+                patch.dict("ci.publish_github_release.NOTICE_FILES", notices, clear=True),
+            ):
+                release_inputs(root)
+                (root / "ci-release-dependencies.txt").write_text(
+                    r"\--- org.example:library:1.2" + "\n"
+                )
+                with self.assertRaisesRegex(PublishError, "Missing runtime dependency"):
+                    release_inputs(root)
+                (root / "ci/fetch-sdk.sh").write_bytes(b"changed sdk")
+                with self.assertRaisesRegex(PublishError, "SDK fetch inputs changed"):
+                    release_inputs(root)
+
+    def run_publication(self, *, existing=False, corrupt=False, missing_notice=False, corrupt_notice=False):
         with tempfile.TemporaryDirectory() as temporary:
             apk = Path(temporary) / "app-release.apk"
             contents = b"unchanged signed apk"
@@ -117,7 +172,13 @@ class PublisherTests(unittest.TestCase):
                 "id": 8, "name": filename, "label": filename,
                 "state": "uploaded", "size": len(contents),
             }
-            assets = [old_asset, new_asset] if existing else [old_asset]
+            notice_assets = [
+                {"id": 20 + i, "name": name, "state": "uploaded"}
+                for i, name in enumerate(NOTICE_FILES)
+            ]
+            if missing_notice:
+                notice_assets.pop()
+            assets = [old_asset, *notice_assets, new_asset] if existing else [old_asset, *notice_assets]
             release = {
                 "id": 9, "tag_name": self.env["GITHUB_RELEASE_TAG"],
                 "draft": False, "prerelease": False,
@@ -126,16 +187,23 @@ class PublisherTests(unittest.TestCase):
             }
             api = Mock()
             api.assets.side_effect = lambda release_id: list(assets)
-            api.download_digest.return_value = (
-                len(contents), "0" * 64 if corrupt else digest,
+            notice_digests = {
+                20 + i: (spec[3], spec[2]) for i, spec in enumerate(NOTICE_FILES.values())
+            }
+            api.download_digest.side_effect = lambda asset_id: (
+                (notice_digests[asset_id][0], "0" * 64) if corrupt_notice and asset_id == 20 else
+                notice_digests[asset_id] if asset_id in notice_digests else
+                (len(contents), "0" * 64 if corrupt else digest)
             )
 
             def request(method, path, data=None, **kwargs):
                 if method == "GET" and path == "":
                     return {
                         "full_name": self.env["GITHUB_RELEASE_REPOSITORY"],
-                        "archived": False, "disabled": False,
+                        "archived": False, "disabled": False, "default_branch": "main",
                     }
+                if method == "GET" and path == "git/ref/heads/main":
+                    return {"object": {"sha": self.env["CI_COMMIT_SHA"]}}
                 if method == "GET" and path.startswith("git/ref/tags/"):
                     return {"ref": f"refs/tags/{self.env['GITHUB_RELEASE_TAG']}"}
                 if method == "GET" and path.startswith("releases/"):
@@ -159,9 +227,10 @@ class PublisherTests(unittest.TestCase):
                 patch("ci.publish_github_release.artifact", return_value=(
                     apk, digest, "5.8.4-p34+abcdef12", 5840034,
                 )),
+                patch("ci.publish_github_release.release_inputs"),
                 patch("ci.publish_github_release.GitHub", return_value=api),
             ):
-                self.assertEqual(main(), 1 if corrupt else 0)
+                self.assertEqual(main(), 1 if corrupt or missing_notice or corrupt_notice else 0)
             self.assertEqual(apk.read_bytes(), contents)
             self.assertIn(old_asset, assets)
             self.assertEqual(release["tag_name"], self.env["GITHUB_RELEASE_TAG"])
@@ -169,15 +238,18 @@ class PublisherTests(unittest.TestCase):
                 call for call in api.request.call_args_list
                 if call.args[0] == "POST" and "/assets?" in call.args[1]
             ]
-            self.assertEqual(len(uploads), 0 if existing else 1)
+            self.assertEqual(len(uploads), 0 if existing or missing_notice or corrupt_notice else 1)
             release_updates = [
                 call for call in api.request.call_args_list if call.args[0] == "PATCH"
             ]
-            self.assertEqual(len(release_updates), 0 if corrupt else 1)
-            if not corrupt:
+            self.assertEqual(len(release_updates), 0 if corrupt or missing_notice or corrupt_notice else 1)
+            if not corrupt and not missing_notice and not corrupt_notice:
                 self.assertIn("**5.8.4-p34+abcdef12**", release["body"])
                 self.assertIn("**5840034**", release["body"])
                 self.assertIn(digest, release["body"])
+                self.assertIn("Not for operational use", release["body"])
+                self.assertIn("THIRD-PARTY-NOTICES.txt", release["body"])
+                self.assertIn(self.env["CI_COMMIT_SHA"], release["body"])
 
 
 if __name__ == "__main__":
